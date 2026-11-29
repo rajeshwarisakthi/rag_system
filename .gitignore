@@ -21,3 +21,9 @@ documents/
 # IDE
 .vscode/
 .idea/
+
+
+# Database backups
+backups/
+*.dump
+*.sql

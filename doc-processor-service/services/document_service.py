@@ -1,0 +1,416 @@
+import os
+from pathlib import Path
+from io import BytesIO
+
+import pymupdf
+import re
+import statistics
+import httpx
+
+from pypdf import PdfReader
+
+
+UPLOAD_DIR = Path(__file__).resolve().parent.parent / "uploads"
+
+
+def get_lesson_titles_by_page(filename):
+    print("Detect lesson title on each PDF page")
+    lesson_titles = []
+
+    current_lesson_title = None
+
+    with pymupdf.open(filename) as pdf:
+
+        for page_number, page in enumerate(pdf, start=1):
+
+            data = page.get_text("dict")
+
+            lines = []
+
+            # Step 1: Collect text and formatting information
+            for block in data["blocks"]:
+
+                if "lines" not in block:
+                    continue
+
+                for line in block["lines"]:
+
+                    spans = line["spans"]
+
+                    text = "".join(
+                        span["text"] for span in spans
+                    ).strip()
+
+                    if not text:
+                        continue
+
+                    lines.append({
+                        "text": text,
+                        "x": line["bbox"][0],
+                        "x1": line["bbox"][2],
+                        "y": line["bbox"][1],
+                        "bottom": line["bbox"][3],
+                        "size": max(
+                            span["size"] for span in spans
+                        ),
+                        "font": " ".join(
+                            span["font"] for span in spans
+                        ).lower()
+                    })
+
+            # Step 2: Calculate normal body font size
+            font_sizes = [
+                line["size"]
+                for line in lines
+                if line["size"] < 15
+            ]
+
+            body_font_size = (
+                statistics.median(font_sizes)
+                if font_sizes else 10
+            )
+
+            detected_title = None
+
+            # Step 3: Detect special layout:
+            # U N I T
+            #     5       MOTION OF SYSTEM OF
+            #             PARTICLES AND RIGID BODIES
+
+            for unit_line in lines:
+
+                normalized_unit = re.sub(
+                    r"\s+",
+                    "",
+                    unit_line["text"]
+                ).upper()
+
+                if normalized_unit != "UNIT":
+                    continue
+
+                if unit_line["size"] < 16:
+                    continue
+
+                if unit_line["y"] > 200:
+                    continue
+
+                if "bold" not in unit_line["font"]:
+                    continue
+
+                # Find the separate unit number
+                for number_line in lines:
+
+                    if not re.fullmatch(
+                        r"\d{1,2}",
+                        number_line["text"]
+                    ):
+                        continue
+
+                    if number_line["size"] < 25:
+                        continue
+
+                    if abs(
+                        number_line["y"] - unit_line["y"]
+                    ) > 50:
+                        continue
+
+                    # Find title lines beside the unit number
+                    title_lines = []
+
+                    for candidate in lines:
+
+                        if candidate["size"] < 16:
+                            continue
+
+                        if candidate["x"] <= number_line["x1"]:
+                            continue
+
+                        if candidate["y"] >= number_line["bottom"]:
+                            continue
+
+                        if candidate["bottom"] <= unit_line["y"]:
+                            continue
+
+                        words = re.findall(
+                            r"[A-Za-z][A-Za-z'-]*",
+                            candidate["text"]
+                        )
+
+                        if words:
+                            title_lines.append(candidate)
+
+                    if title_lines:
+
+                        title_lines.sort(
+                            key=lambda item: item["y"]
+                        )
+
+                        detected_title = " ".join(
+                            item["text"]
+                            for item in title_lines
+                        )
+
+                        break
+
+                if detected_title:
+                    break
+
+            # Step 4: Detect normal UNIT 1 / UNIT 2 layouts
+            if not detected_title:
+
+                for index, line in enumerate(lines):
+
+                    match = re.match(
+                        r"^\s*UNIT\s*(\d+)\b(.*)$",
+                        line["text"],
+                        re.IGNORECASE
+                    )
+
+                    if not match:
+                        continue
+
+                    # Ignore paragraph references and footers
+                    if line["y"] > 200:
+                        continue
+
+                    if line["size"] <= body_font_size + 2:
+                        continue
+
+                    if "bold" not in line["font"]:
+                        continue
+
+                    # Check whether title is on the same line
+                    same_line_title = match.group(2).strip()
+
+                    words = re.findall(
+                        r"[A-Za-z][A-Za-z'-]*",
+                        same_line_title
+                    )
+
+                    if len(words) >= 3:
+                        detected_title = same_line_title
+                        break
+
+                    # Search for a separate title below
+                    candidates = []
+
+                    for next_line in lines[index + 1:]:
+
+                        vertical_distance = (
+                            next_line["y"] - line["bottom"]
+                        )
+
+                        if vertical_distance < 0:
+                            continue
+
+                        if vertical_distance > 150:
+                            break
+
+                        if next_line["y"] > 300:
+                            continue
+
+                        if "bold" not in next_line["font"]:
+                            continue
+
+                        if next_line["size"] <= body_font_size + 2:
+                            continue
+
+                        words = re.findall(
+                            r"[A-Za-z][A-Za-z'-]*",
+                            next_line["text"]
+                        )
+
+                        if len(words) >= 3:
+                            candidates.append(next_line)
+
+                    if candidates:
+
+                        title_line = min(
+                            candidates,
+                            key=lambda item: item["y"]
+                        )
+
+                        detected_title = title_line["text"]
+                        break
+
+            # Step 5: Update the current lesson title
+            if detected_title:
+
+                current_lesson_title = detected_title.strip()
+
+            # Step 6: Assign title to the current page
+            lesson_titles.append(current_lesson_title)
+
+            print(
+                f"Page {page_number}: "
+                f"{current_lesson_title or 'Not identified'}"
+            )
+
+    return lesson_titles
+
+
+
+# --------------------------------------------------
+# SEND EXTRACTED PDF PAGES TO RAG SERVICE
+# --------------------------------------------------
+
+def process_document(file_bytes, filename, user_id, authorization, collection_id):
+
+    UPLOAD_DIR.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    safe_filename = Path(filename).name
+
+    # Save the original PDF in Document Processor.
+    # The PDF is not deleted after ingestion.
+    # The document ID is assigned by RAG Service.
+    temporary_id = __import__("uuid").uuid4()
+    stored_filename = f"{temporary_id}_{safe_filename}"
+    file_path = UPLOAD_DIR / stored_filename
+
+    with open(file_path, "wb") as pdf_file:
+        pdf_file.write(file_bytes)
+
+    reader = PdfReader(BytesIO(file_bytes))
+
+    total_pages = len(reader.pages)
+
+    if total_pages == 0:
+        raise ValueError("The PDF contains no pages.")
+
+    # Keep the existing lesson-title detection algorithm.
+    lesson_titles = get_lesson_titles_by_page(file_path)
+
+    pages = []
+    has_readable_text = False
+
+    for page_number, page in enumerate(reader.pages, start=1):
+
+        page_text = (page.extract_text() or "").strip()
+
+        if page_text:
+            has_readable_text = True
+
+        lesson_title = (
+            lesson_titles[page_number - 1]
+            if page_number <= len(lesson_titles)
+            else None
+        )
+
+        # Include blank pages so RAG receives every page number.
+        pages.append({
+            "page_number": page_number,
+            "lesson_title": lesson_title,
+            "page_text": page_text
+        })
+
+    if not has_readable_text:
+        raise ValueError(
+            "No readable text was found in this PDF."
+        )
+
+    first_lesson_title = next(
+        (
+            title
+            for title in lesson_titles
+            if title
+        ),
+        "Not identified"
+    )
+
+    rag_service_url = os.getenv(
+        "RAG_SERVICE_URL",
+        "http://localhost:8002"
+    ).rstrip("/")
+
+    headers = {
+        "Authorization": authorization
+    }
+
+    timeout = httpx.Timeout(120.0, connect=15.0)
+
+    try:
+        with httpx.Client(timeout=timeout) as client:
+
+            # 1. Create an ingestion job in RAG Service.
+            create_response = client.post(
+                f"{rag_service_url}/ingestion/jobs",
+                json={
+                    "filename": safe_filename,
+                    "total_pages": total_pages,
+                    "collection_id": str(collection_id)
+                },
+                headers=headers
+            )
+
+            create_response.raise_for_status()
+            job = create_response.json()
+
+            job_id = job["job_id"]
+            document_id = job["document_id"]
+
+            # 2. Send pages in batches of 10.
+            batch_size = 10
+
+            for start in range(0, len(pages), batch_size):
+
+                batch = pages[start:start + batch_size]
+
+                batch_response = client.post(
+                    f"{rag_service_url}/ingestion/jobs/{job_id}/pages",
+                    json={"pages": batch},
+                    headers=headers
+                )
+
+                batch_response.raise_for_status()
+
+                print(
+                    f"Sent pages {batch[0]['page_number']} "
+                    f"to {batch[-1]['page_number']} "
+                    f"to RAG Service."
+                )
+
+            # 3. Tell RAG Service that all pages were uploaded.
+            complete_response = client.post(
+                f"{rag_service_url}/ingestion/jobs/{job_id}/complete",
+                headers=headers
+            )
+
+            complete_response.raise_for_status()
+
+    except httpx.HTTPStatusError as error:
+        print(
+            "RAG Service returned an error:",
+            error.response.status_code,
+            error.response.text
+        )
+        raise ValueError(
+            "RAG Service could not accept the PDF pages. "
+            "Please check that RAG Service is running."
+        )
+
+    except httpx.RequestError as error:
+        print("RAG Service connection error:", error)
+        raise ValueError(
+            "Unable to connect to RAG Service. "
+            "Please check that it is running on port 8002."
+        )
+
+    print("Document ID:", document_id)
+    print("Job ID:", job_id)
+    print("Filename:", safe_filename)
+    print("Lesson title:", first_lesson_title)
+    print("Total pages:", total_pages)
+    print("Status: queued")
+
+    return {
+        "document_id": document_id,
+        "job_id": job_id,
+        "filename": safe_filename,
+        "lesson_title": first_lesson_title,
+        "total_pages": total_pages,
+        "total_chunks": 0,
+        "status": "queued"
+    }

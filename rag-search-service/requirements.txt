@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+psycopg[binary]
+pgvector
+ollama
+python-dotenv
+httpx

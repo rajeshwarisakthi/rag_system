@@ -1,0 +1,23 @@
+# Environment variables
+.env
+.env.*
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Node
+node_modules/
+
+# Uploaded documents
+uploads/
+documents/
+
+# Logs
+*.log
+
+# IDE
+.vscode/
+.idea/

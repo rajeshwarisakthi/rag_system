@@ -27,3 +27,4 @@ documents/
 backups/
 *.dump
 *.sql
+package-lock.json

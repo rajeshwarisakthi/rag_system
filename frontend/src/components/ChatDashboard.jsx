@@ -8,7 +8,8 @@ import {
   getCollections,
   createCollection,
   getIngestionJobStatus,
-  getIngestionJobs
+  getIngestionJobs,
+  retryIngestionJob
 } from '../services/api'
 
 function ChatDashboard({ user, onLogout }) {
@@ -418,6 +419,95 @@ function ChatDashboard({ user, onLogout }) {
   }
 
   // --------------------------------
+  // RETRY A FAILED INGESTION JOB
+  // --------------------------------
+
+  async function handleRetry(jobId) {
+    const token = sessionStorage.getItem('access_token')
+
+    if (!token) {
+      setUploadMessage('Your session has expired. Please log in again.')
+      return
+    }
+
+    try {
+      setIngestionStatuses(previous =>
+        previous.map(item =>
+          item.job_id === jobId
+            ? { ...item, retrying: true }
+            : item
+        )
+      )
+
+      await retryIngestionJob(jobId, token)
+
+      setIngestionStatuses(previous =>
+        previous.map(item =>
+          item.job_id === jobId
+            ? {
+                ...item,
+                status: 'queued',
+                error_message: '',
+                retrying: false
+              }
+            : item
+        )
+      )
+
+      // Track the retried job until it completes or fails again.
+      let finalStatus = null
+
+      for (let attempt = 0; attempt < 180; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 2000))
+
+        const jobStatus = await getIngestionJobStatus(jobId, token)
+        finalStatus = jobStatus
+
+        setIngestionStatuses(previous =>
+          previous.map(item =>
+            item.job_id === jobId
+              ? {
+                  ...item,
+                  status: jobStatus.status,
+                  total_pages: jobStatus.total_pages ?? item.total_pages,
+                  last_completed_page:
+                    jobStatus.last_completed_page ?? item.last_completed_page,
+                  total_chunks: jobStatus.total_chunks ?? item.total_chunks,
+                  error_message: jobStatus.error_message || '',
+                  retrying: false
+                }
+              : item
+          )
+        )
+
+        if (
+          jobStatus.status === 'completed' ||
+          jobStatus.status === 'failed'
+        ) {
+          break
+        }
+      }
+
+      if (finalStatus?.status === 'completed') {
+        await refreshDocuments()
+      }
+
+    } catch (error) {
+      setIngestionStatuses(previous =>
+        previous.map(item =>
+          item.job_id === jobId
+            ? {
+                ...item,
+                retrying: false,
+                error_message: error.message
+              }
+            : item
+        )
+      )
+    }
+  }
+
+  // --------------------------------
   // SEND CHAT QUESTION
   // --------------------------------
 
@@ -627,50 +717,7 @@ function ChatDashboard({ user, onLogout }) {
 
         <div className="sidebar-section">
 
-          <div style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '8px'
-          }}>
-
-            <h3>
-              DOCUMENTS IN {
-                selectedCollection
-                  ? selectedCollection.name.toUpperCase()
-                  : 'SELECTED COLLECTION'
-              }
-            </h3>
-
-            <button
-              type="button"
-              onClick={async () => {
-
-                try {
-
-                  setLoadingDocuments(true)
-                  setDocumentsError('')
-
-                  await refreshDocuments()
-
-                } catch (error) {
-
-                  setDocumentsError(error.message)
-
-                } finally {
-
-                  setLoadingDocuments(false)
-
-                }
-
-              }}
-              disabled={loadingDocuments}
-              title="Refresh documents"
-            >
-              ↻
-            </button>
-
-          </div>
+          <h3>DOCUMENT STATUS</h3>
 
           {/* INGESTION STATUS FOR THE SELECTED KNOWLEDGE COLLECTION */}
           {ingestionStatuses
@@ -696,17 +743,39 @@ function ChatDashboard({ user, onLogout }) {
                   </div>
 
                   {item.status === 'failed' ? (
-                    <>
-                      <div className="ingestion-status-footer">
-                        <span className="status-failed">Failed</span>
-                      </div>
-                      {item.error_message && (
-                        <p className="ingestion-error">
-                          {item.error_message}
-                        </p>
-                      )}
-                    </>
-                  ) : (
+  <>
+    <div className="ingestion-status-footer">
+      <span className="status-failed">Failed</span>
+
+      <button
+        type="button"
+        onClick={() => handleRetry(item.job_id)}
+        disabled={item.retrying}
+        style={{
+          padding: '6px 12px',
+          borderRadius: '6px',
+          cursor: item.retrying ? 'not-allowed' : 'pointer'
+        }}
+      >
+        {item.retrying ? 'Reloading...' : '↻ Reload'}
+      </button>
+    </div>
+
+    {item.error_message && (
+      <p className="ingestion-error">
+        {item.error_message}
+      </p>
+    )}
+
+    {item.total_pages > 0 && (
+      <p className="ingestion-chunks">
+        Pages: {item.last_completed_page || 0}/{item.total_pages}
+        {' · '}
+        Chunks: {item.total_chunks || 0}
+      </p>
+    )}
+  </>
+) : (
                     <>
                       <div className="ingestion-steps">
                         {stages.map((stage, index) => {
@@ -758,61 +827,7 @@ function ChatDashboard({ user, onLogout }) {
               )
             })}
 
-          {!selectedCollectionId && (
-
-            <p className="empty-documents">
-              Please select a knowledge collection.
-            </p>
-
-          )}
-
-          {loadingDocuments && selectedCollectionId && (
-
-            <p className="empty-documents">
-              Loading documents...
-            </p>
-
-          )}
-
-          {documentsError && (
-
-            <p className="upload-message">
-              {documentsError}
-            </p>
-
-          )}
-
-          {!loadingDocuments &&
-            !documentsError &&
-            selectedCollectionId &&
-            filteredDocuments.length === 0 && (
-
-              <p className="empty-documents">
-                No documents uploaded in this collection yet.
-              </p>
-
-          )}
-
-          {!loadingDocuments &&
-            !documentsError &&
-            filteredDocuments.map((document, index) => (
-
-              <div
-                className="document-item"
-                key={
-                  document.document_id ||
-                  `${document.filename}-${index}`
-                }
-                title={`${document.filename} - ${document.total_chunks} chunks`}
-              >
-
-                <span>📄</span>
-
-                <span>{document.filename}</span>
-
-              </div>
-
-          ))}
+        
 
         </div>
 

@@ -520,3 +520,42 @@ async def process_ingestion_job(job_id):
                 job_id
             )
             return
+
+
+def retry_ingestion_job(job_id, user_id):
+    with get_connection() as conn:
+        job = conn.execute(
+            """
+            SELECT status
+            FROM ingestion_jobs
+            WHERE job_id = %s AND user_id = %s
+            FOR UPDATE
+            """,
+            (job_id, user_id)
+        ).fetchone()
+
+        if not job:
+            return None
+
+        if job[0] != "failed":
+            raise ValueError("Only failed ingestion jobs can be retried.")
+
+        conn.execute(
+            """
+            UPDATE ingestion_jobs
+            SET status = 'queued',
+                attempt_count = 0,
+                worker_id = NULL,
+                locked_at = NULL,
+                error_message = NULL,
+                updated_at = NOW()
+            WHERE job_id = %s AND user_id = %s
+            """,
+            (job_id, user_id)
+        )
+
+    return {
+        "job_id": str(job_id),
+        "status": "queued",
+        "message": "Ingestion job queued for retry."
+    }

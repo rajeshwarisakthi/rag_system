@@ -10,7 +10,8 @@ from services.ingestion_service import (
     save_page_batch,
     complete_page_upload,
     get_ingestion_job,
-    get_user_ingestion_jobs
+    get_user_ingestion_jobs,
+    retry_ingestion_job
 )
 
 
@@ -142,6 +143,39 @@ def get_all_jobs(
         raise HTTPException(
             status_code=500,
             detail="Unable to retrieve ingestion jobs."
+        )
+        
+        
+@router.post("/{job_id}/retry")
+def retry_job(
+    job_id: UUID,
+    current_user_id: int = Depends(get_current_user)
+):
+    try:
+        result = retry_ingestion_job(job_id, current_user_id)
+
+        if result is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Ingestion job not found."
+            )
+
+        return result
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        print("Retry ingestion job error:", error)
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to retry ingestion job."
         )
 
 @router.get("/{job_id}")

@@ -1,4 +1,23 @@
-const AUTH_API_URL = "http://localhost:8004";
+// --------------------------------------------------
+// API CONFIGURATION
+// --------------------------------------------------
+
+// Automatically detect the hostname used to access the frontend.
+const API_PROTOCOL = window.location.protocol;
+const API_HOST = window.location.hostname;
+
+// Read service ports from frontend environment variables.
+const AUTH_PORT = import.meta.env.VITE_AUTH_SERVICE_PORT || 8004;
+const DOC_PROCESSOR_PORT = import.meta.env.VITE_DOC_PROCESSOR_PORT || 8001;
+const RAG_SEARCH_PORT = import.meta.env.VITE_RAG_SEARCH_PORT || 8002;
+const CHAT_PORT = import.meta.env.VITE_CHAT_SERVICE_PORT || 8003;
+
+// Construct service URLs.
+const AUTH_API_URL = `${API_PROTOCOL}//${API_HOST}:${AUTH_PORT}`;
+const DOC_PROCESSOR_API_URL = `${API_PROTOCOL}//${API_HOST}:${DOC_PROCESSOR_PORT}`;
+const RAG_API_URL = `${API_PROTOCOL}//${API_HOST}:${RAG_SEARCH_PORT}`;
+const CHAT_API_URL = `${API_PROTOCOL}//${API_HOST}:${CHAT_PORT}`;
+
 
 // Register a new user
 export async function registerUser(username, email, password) {
@@ -89,7 +108,7 @@ export async function uploadDocument(file, token, collectionId) {
 
   // Send PDF to Document Processor
   const response = await fetch(
-    "http://localhost:8001/documents/upload",
+    `${DOC_PROCESSOR_API_URL}/documents/upload`,
     {
       method: "POST",
 
@@ -119,7 +138,7 @@ export async function uploadDocument(file, token, collectionId) {
 export async function sendChatMessage(question, token, collectionId, topK = 3) {
 
     const response = await fetch(
-        "http://localhost:8003/chat",
+        `${CHAT_API_URL}/chat`,
         {
             method: "POST",
 
@@ -153,7 +172,7 @@ export async function sendChatMessage(question, token, collectionId, topK = 3) {
 export async function getUserDocuments(token) {
 
     const response = await fetch(
-        "http://localhost:8001/documents",
+        `${DOC_PROCESSOR_API_URL}/documents`,
         {
             method: "GET",
             headers: {
@@ -176,7 +195,6 @@ export async function getUserDocuments(token) {
 }
 
 
-const RAG_API_URL = "http://localhost:8002";
 
 // Get collections belonging to the logged-in user
 export async function getCollections(token) {
@@ -216,7 +234,7 @@ export async function createCollection(name, token) {
 
 export async function getIngestionJobStatus(jobId, token) {
   const response = await fetch(
-    `http://localhost:8002/ingestion/jobs/${jobId}`,
+    `${RAG_API_URL}/ingestion/jobs/${jobId}`,
     {
       method: 'GET',
       headers: {
@@ -241,6 +259,32 @@ export async function getIngestionJobs(token) {
         `${RAG_API_URL}/ingestion/jobs`,
         {
             method: "GET",
+            headers: {
+                Authorization: `Bearer ${token}`
+            }
+        }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+        throw new Error(
+            typeof data.detail === "string"
+                ? data.detail
+                : JSON.stringify(data.detail || data)
+        );
+    }
+
+    return data;
+}
+
+
+// Retry a failed ingestion job
+export async function retryIngestionJob(jobId, token) {
+    const response = await fetch(
+        `${RAG_API_URL}/ingestion/jobs/${jobId}/retry`,
+        {
+            method: "POST",
             headers: {
                 Authorization: `Bearer ${token}`
             }

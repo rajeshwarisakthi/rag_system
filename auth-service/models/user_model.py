@@ -1,4 +1,9 @@
+import logging
+
 from database import get_connection
+
+
+logger = logging.getLogger("auth-service")
 
 
 # --------------------------------------------------
@@ -7,22 +12,37 @@ from database import get_connection
 
 def get_user_by_email(email: str):
 
-    with get_connection() as conn:
+    logger.info("Starting user lookup in PostgreSQL")
 
-        with conn.cursor() as cur:
+    try:
 
-            cur.execute(
-                """
-                SELECT id, username, email, password_hash, is_active
-                FROM app_users
-                WHERE email = %s
-                """,
-                (email,)
-            )
+        with get_connection() as conn:
 
-            user = cur.fetchone()
+            with conn.cursor() as cur:
 
-            return user
+                cur.execute(
+                    """
+                    SELECT id, username, email, password_hash, is_active
+                    FROM app_users
+                    WHERE email = %s
+                    """,
+                    (email,)
+                )
+
+                user = cur.fetchone()
+
+                if user:
+                    logger.info("User lookup completed: matching record found")
+                else:
+                    logger.info("User lookup completed: no matching record")
+
+                return user
+
+    except Exception:
+
+        logger.exception("Database error during user lookup")
+
+        raise
 
 
 # --------------------------------------------------
@@ -31,19 +51,31 @@ def get_user_by_email(email: str):
 
 def create_user(username: str, email: str, password_hash: str):
 
-    with get_connection() as conn:
+    logger.info("Starting new user insertion into PostgreSQL")
 
-        with conn.cursor() as cur:
+    try:
 
-            cur.execute(
-                """
-                INSERT INTO app_users (username, email, password_hash)
-                VALUES (%s, %s, %s)
-                RETURNING id, username, email, is_active
-                """,
-                (username, email, password_hash)
-            )
+        with get_connection() as conn:
 
-            user = cur.fetchone()
+            with conn.cursor() as cur:
 
-            return user
+                cur.execute(
+                    """
+                    INSERT INTO app_users (username, email, password_hash)
+                    VALUES (%s, %s, %s)
+                    RETURNING id, username, email, is_active
+                    """,
+                    (username, email, password_hash)
+                )
+
+                user = cur.fetchone()
+
+                logger.info("New user inserted successfully into PostgreSQL")
+
+                return user
+
+    except Exception:
+
+        logger.exception("Database error during user creation")
+
+        raise

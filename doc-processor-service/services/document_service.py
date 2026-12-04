@@ -8,13 +8,14 @@ import statistics
 import httpx
 
 from pypdf import PdfReader
-
+import logging
+logger = logging.getLogger("doc-processor")
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent / "uploads"
 
 
 def get_lesson_titles_by_page(filename):
-    print("Detect lesson title on each PDF page")
+    logger.info("Starting lesson-title detection for PDF")    
     lesson_titles = []
 
     current_lesson_title = None
@@ -241,10 +242,11 @@ def get_lesson_titles_by_page(filename):
             # Step 6: Assign title to the current page
             lesson_titles.append(current_lesson_title)
 
-            print(
-                f"Page {page_number}: "
-                f"{current_lesson_title or 'Not identified'}"
-            )
+            logger.debug(
+    "Lesson title detected | Page: %s | Title: %s",
+    page_number,
+    current_lesson_title or "Not identified"
+)
 
     return lesson_titles
 
@@ -255,7 +257,7 @@ def get_lesson_titles_by_page(filename):
 # --------------------------------------------------
 
 def process_document(file_bytes, filename, user_id, authorization, collection_id):
-
+    logger.info("Starting PDF processing | Filename: %s | Size: %s bytes", filename, len(file_bytes))
     UPLOAD_DIR.mkdir(
         parents=True,
         exist_ok=True
@@ -273,16 +275,20 @@ def process_document(file_bytes, filename, user_id, authorization, collection_id
     with open(file_path, "wb") as pdf_file:
         pdf_file.write(file_bytes)
 
+    logger.info("Original PDF saved successfully")
+    
     reader = PdfReader(BytesIO(file_bytes))
 
     total_pages = len(reader.pages)
-
+    logger.info("PDF page count: %s", total_pages)
+    
     if total_pages == 0:
+        logger.warning("PDF contains no pages")
         raise ValueError("The PDF contains no pages.")
 
     # Keep the existing lesson-title detection algorithm.
     lesson_titles = get_lesson_titles_by_page(file_path)
-
+    logger.info("Lesson-title detection completed for uploaded PDF")
     pages = []
     has_readable_text = False
 
@@ -307,6 +313,7 @@ def process_document(file_bytes, filename, user_id, authorization, collection_id
         })
 
     if not has_readable_text:
+        logger.warning("PDF contains no readable text")
         raise ValueError(
             "No readable text was found in this PDF."
         )
@@ -332,8 +339,9 @@ def process_document(file_bytes, filename, user_id, authorization, collection_id
     timeout = httpx.Timeout(120.0, connect=15.0)
 
     try:
+        
         with httpx.Client(timeout=timeout) as client:
-
+            logger.info("Sending ingestion job request to RAG Search Service")
             # 1. Create an ingestion job in RAG Service.
             create_response = client.post(
                 f"{rag_service_url}/ingestion/jobs",
@@ -349,6 +357,7 @@ def process_document(file_bytes, filename, user_id, authorization, collection_id
             job = create_response.json()
 
             job_id = job["job_id"]
+            logger.info("RAG ingestion job created successfully | Job ID: %s", job_id)
             document_id = job["document_id"]
 
             # 2. Send pages in batches of 10.
@@ -365,45 +374,40 @@ def process_document(file_bytes, filename, user_id, authorization, collection_id
                 )
 
                 batch_response.raise_for_status()
-
-                print(
-                    f"Sent pages {batch[0]['page_number']} "
-                    f"to {batch[-1]['page_number']} "
-                    f"to RAG Service."
-                )
+                logger.info("Page batch sent to RAG Service | First page: %s | Last page: %s", batch[0]["page_number"], batch[-1]["page_number"])
+                
 
             # 3. Tell RAG Service that all pages were uploaded.
             complete_response = client.post(
                 f"{rag_service_url}/ingestion/jobs/{job_id}/complete",
                 headers=headers
             )
-
+            logger.info("All PDF pages submitted successfully | Job ID: %s", job_id)
             complete_response.raise_for_status()
 
     except httpx.HTTPStatusError as error:
-        print(
+        logger.error(
             "RAG Service returned an error:",
-            error.response.status_code,
-            error.response.text
+            error.response.status_code
         )
         raise ValueError(
             "RAG Service could not accept the PDF pages. "
             "Please check that RAG Service is running."
         )
 
-    except httpx.RequestError as error:
-        print("RAG Service connection error:", error)
+    except httpx.RequestError:
+        logger.exception("Unable to connect to RAG Search Service")
         raise ValueError(
             "Unable to connect to RAG Service. "
             "Please check that it is running on port 8002."
         )
 
-    print("Document ID:", document_id)
-    print("Job ID:", job_id)
-    print("Filename:", safe_filename)
-    print("Lesson title:", first_lesson_title)
-    print("Total pages:", total_pages)
-    print("Status: queued")
+    logger.info("Document ID: %s", document_id)
+    logger.info("Job ID: %s", job_id)
+    logger.info("Filename: %s", safe_filename)
+    logger.info("Lesson title: %s", first_lesson_title)
+    logger.info("Total pages: %s", total_pages)
+    logger.info("Status: queued")
 
     return {
         "document_id": document_id,

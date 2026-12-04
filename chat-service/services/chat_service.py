@@ -2,11 +2,17 @@
 import os
 import re
 import json
+import time
+import logging
+
 from pathlib import Path
 
 import httpx
 
 from services.llm_client import LLM_PROVIDER, generate_chat_completion
+
+
+logger = logging.getLogger("chat-service")
 
 
 RAG_SEARCH_URL = os.getenv(
@@ -15,52 +21,77 @@ RAG_SEARCH_URL = os.getenv(
 )
 
 
-
 def retrieve_context(question, token, collection_id, top_k=3):
 
-    print(
-        "Calling RAG Search Service for user question:",
-        question.strip()
+    logger.info(
+        "Calling RAG Search Service | Top K: %s | Collection ID: %s | Question length: %s",
+        top_k,
+        collection_id,
+        len(question.strip())
     )
 
-    response = httpx.post(
-        f"{RAG_SEARCH_URL}/search",
+    start_time = time.perf_counter()
 
-        json={
-            "question": question,
-            "top_k": top_k,
-            "collection_id": str(collection_id)
-        },
+    try:
+        response = httpx.post(
+            f"{RAG_SEARCH_URL}/search",
 
-        headers={
-            "Authorization": f"Bearer {token}"
-        },
+            json={
+                "question": question,
+                "top_k": top_k,
+                "collection_id": str(collection_id)
+            },
 
-        timeout=120.0
-    )
+            headers={
+                "Authorization": f"Bearer {token}"
+            },
 
-    response.raise_for_status()
+            timeout=120.0
+        )
 
-    search_data = response.json()
+        response.raise_for_status()
 
-    retrieved_chunks = search_data.get(
-        "results",
-        []
-    )
+        search_data = response.json()
 
-    return retrieved_chunks
+        retrieved_chunks = search_data.get(
+            "results",
+            []
+        )
 
+        duration = time.perf_counter() - start_time
+
+        logger.info(
+            "RAG retrieval completed | Retrieved chunks: %s | Duration: %.3fs",
+            len(retrieved_chunks),
+            duration
+        )
+
+        return retrieved_chunks
+
+    except Exception as error:
+        duration = time.perf_counter() - start_time
+
+        logger.error(
+            "RAG retrieval failed | Exception type: %s | Duration: %.3fs",
+            type(error).__name__,
+            duration
+        )
+
+        raise
 
 
 def parse_answer(answer_text):
 
     try:
-        print(answer_text)
-        print("Parsing answer text as JSON")
         answer_data = json.loads(answer_text)
-        print("Parsed answer data:", answer_data)
-        
+
+        logger.info("LLM response parsed as JSON successfully")
+
     except json.JSONDecodeError:
+
+        logger.warning(
+            "LLM response was not directly valid JSON | Attempting cleanup"
+        )
 
         cleaned_text = re.sub(
             r"^```(?:json)?\s*|\s*```$",
@@ -70,16 +101,11 @@ def parse_answer(answer_text):
         )
 
         answer_data = json.loads(cleaned_text)
-    print("short_answer: ", answer_data.get(
-                "short_answer",
-                "Answer not generated."
-            ))
-    print("long_answer: ", answer_data.get(
-                "long_answer",
-                "Answer not generated."
-            ))
-    
-    
+
+        logger.info("LLM response parsed successfully after cleanup")
+
+    logger.info("Answer fields extracted successfully")
+
     return {
         "short_answer": answer_data.get(
             "short_answer",
@@ -92,9 +118,16 @@ def parse_answer(answer_text):
     }
 
 
-
 def generate_answer(question, retrieved_chunks):
-    print("Generate answer using LLM provider: " ,LLM_PROVIDER)
+
+    logger.info(
+        "Generating answer using LLM | Provider: %s | Retrieved chunks: %s",
+        LLM_PROVIDER,
+        len(retrieved_chunks)
+    )
+
+    start_time = time.perf_counter()
+
     context_parts = []
 
     for chunk in retrieved_chunks:
@@ -151,9 +184,6 @@ Question:
 Generate the answer in the required JSON format.
 """
 
-    print("System prompt for LLM: ", instructions)
-    print("User prompt for LLM: ", user_prompt)
-
     messages = [
         {
             "role": "system",
@@ -165,12 +195,32 @@ Generate the answer in the required JSON format.
         }
     ]
 
-    answer_text = generate_chat_completion(messages)
+    try:
+        answer_text = generate_chat_completion(messages)
+
+        duration = time.perf_counter() - start_time
+
+        logger.info(
+            "LLM generation completed | Duration: %.3fs",
+            duration
+        )
+
+    except Exception as error:
+        duration = time.perf_counter() - start_time
+
+        logger.error(
+            "LLM generation failed | Exception type: %s | Duration: %.3fs",
+            type(error).__name__,
+            duration
+        )
+
+        raise
 
     answer_data = parse_answer(answer_text)
-    print("Generated answer data: ", answer_data)
-    return answer_data
 
+    logger.info("Answer generation and parsing completed successfully")
+
+    return answer_data
 
 
 def get_display_source(source):
@@ -193,8 +243,9 @@ def get_display_source(source):
     return filename
 
 
-
 def chat_with_documents(question, user_id, token, collection_id, top_k=3):
+
+    logger.info("Starting document-based chat request")
 
     retrieved_chunks = retrieve_context(
         question=question,
@@ -204,6 +255,8 @@ def chat_with_documents(question, user_id, token, collection_id, top_k=3):
     )
 
     if not retrieved_chunks:
+
+        logger.warning("No relevant document chunks retrieved")
 
         return {
             "lesson_title": None,
@@ -219,12 +272,10 @@ def chat_with_documents(question, user_id, token, collection_id, top_k=3):
             "sources": []
         }
 
-
     answer_data = generate_answer(
         question,
         retrieved_chunks
     )
-
 
     lesson_titles = list(dict.fromkeys(
         chunk.get("lesson_title")
@@ -233,20 +284,17 @@ def chat_with_documents(question, user_id, token, collection_id, top_k=3):
         and chunk.get("lesson_title") != "Not identified"
     ))
 
-
     page_numbers = sorted(set(
         chunk.get("page_number")
         for chunk in retrieved_chunks
         if chunk.get("page_number") is not None
     ))
 
-
     source_names = list(dict.fromkeys(
         get_display_source(chunk.get("source"))
         for chunk in retrieved_chunks
         if chunk.get("source")
     ))
-
 
     sources = []
 
@@ -261,6 +309,11 @@ def chat_with_documents(question, user_id, token, collection_id, top_k=3):
             "chunk_index": chunk.get("chunk_index")
         })
 
+    logger.info(
+        "Document-based chat completed | Retrieved chunks: %s | Sources: %s",
+        len(retrieved_chunks),
+        len(sources)
+    )
 
     return {
         "lesson_title": (

@@ -4,7 +4,9 @@ from pydantic import BaseModel, EmailStr, Field
 
 from services.auth_service import register_user, login_user
 from utils.jwt_handler import verify_access_token
+import logging
 
+logger = logging.getLogger("auth-service")
 
 router = APIRouter(
     prefix="/auth",

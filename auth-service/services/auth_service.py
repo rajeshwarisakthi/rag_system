@@ -1,3 +1,5 @@
+import logging
+
 from models.user_model import (
     create_user,
     get_user_by_email
@@ -11,34 +13,53 @@ from utils.password import (
 from utils.jwt_handler import create_access_token
 
 
+logger = logging.getLogger("auth-service")
+
+
 # --------------------------------------------------
 # STEP 1: USER REGISTRATION
 # --------------------------------------------------
 
 def register_user(username: str, email: str, password: str):
 
-    # Check whether email already exists
-    existing_user = get_user_by_email(email)
+    logger.info("Starting user registration")
 
-    if existing_user:
-        raise ValueError("Email already registered")
+    try:
 
-    # Hash the original password
-    hashed_password = hash_password(password)
+        # Check whether email already exists
+        existing_user = get_user_by_email(email)
 
-    # Save user in PostgreSQL
-    new_user = create_user(
-        username,
-        email,
-        hashed_password
-    )
+        if existing_user:
+            logger.warning("Registration rejected: email already registered")
+            raise ValueError("Email already registered")
 
-    return {
-        "id": new_user[0],
-        "username": new_user[1],
-        "email": new_user[2],
-        "is_active": new_user[3]
-    }
+        # Hash the original password
+        hashed_password = hash_password(password)
+
+        logger.info("Password hashing completed")
+
+        # Save user in PostgreSQL
+        new_user = create_user(
+            username,
+            email,
+            hashed_password
+        )
+
+        logger.info("New user saved successfully in PostgreSQL")
+
+        return {
+            "id": new_user[0],
+            "username": new_user[1],
+            "email": new_user[2],
+            "is_active": new_user[3]
+        }
+
+    except ValueError:
+        raise
+
+    except Exception:
+        logger.exception("Unexpected error during user registration")
+        raise
 
 
 # --------------------------------------------------
@@ -47,40 +68,57 @@ def register_user(username: str, email: str, password: str):
 
 def login_user(email: str, password: str):
 
-    # Find user using email
-    user = get_user_by_email(email)
+    logger.info("Starting user login")
 
-    if not user:
-        raise ValueError("Invalid email or password")
+    try:
 
-    # Extract user information
-    user_id = user[0]
-    username = user[1]
-    user_email = user[2]
-    stored_password_hash = user[3]
-    is_active = user[4]
+        # Find user using email
+        user = get_user_by_email(email)
 
-    # Check whether account is active
-    if not is_active:
-        raise ValueError("User account is inactive")
+        if not user:
+            logger.warning("Login rejected: user account not found")
+            raise ValueError("Invalid email or password")
 
-    # Verify entered password against stored hash
-    if not verify_password(password, stored_password_hash):
-        raise ValueError("Invalid email or password")
+        # Extract user information
+        user_id = user[0]
+        username = user[1]
+        user_email = user[2]
+        stored_password_hash = user[3]
+        is_active = user[4]
 
-    # Generate JWT access token
-    token = create_access_token({
-        "sub": str(user_id),
-        "email": user_email
-    })
+        # Check whether account is active
+        if not is_active:
+            logger.warning("Login rejected: user account is inactive")
+            raise ValueError("User account is inactive")
 
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": {
-            "id": user_id,
-            "username": username,
+        # Verify entered password against stored hash
+        if not verify_password(password, stored_password_hash):
+            logger.warning("Login rejected: password verification failed")
+            raise ValueError("Invalid email or password")
+
+        logger.info("Password verification successful")
+
+        # Generate JWT access token
+        token = create_access_token({
+            "sub": str(user_id),
             "email": user_email
-        }
-    }
+        })
 
+        logger.info("JWT access token generated successfully")
+
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "user": {
+                "id": user_id,
+                "username": username,
+                "email": user_email
+            }
+        }
+
+    except ValueError:
+        raise
+
+    except Exception:
+        logger.exception("Unexpected error during user login")
+        raise

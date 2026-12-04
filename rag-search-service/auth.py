@@ -1,4 +1,5 @@
 import os
+import logging
 from pathlib import Path
 
 import jwt
@@ -6,6 +7,9 @@ from dotenv import load_dotenv
 
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
+
+logger = logging.getLogger("rag-search")
 
 
 # --------------------------------------------------
@@ -37,12 +41,16 @@ def get_current_user(
 ):
 
     if credentials is None:
+        logger.warning("Authentication failed | Missing credentials")
+
         raise HTTPException(
             status_code=401,
             detail="Authentication required. Please provide an access token."
         )
 
     if credentials.scheme.lower() != "bearer":
+        logger.warning("Authentication failed | Invalid authentication scheme")
+
         raise HTTPException(
             status_code=401,
             detail="Invalid authentication scheme."
@@ -66,6 +74,8 @@ def get_current_user(
         return user_id
 
     except (jwt.InvalidTokenError, KeyError, ValueError, TypeError):
+
+        logger.warning("Authentication failed | Invalid or expired token")
 
         raise HTTPException(
             status_code=401,

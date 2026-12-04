@@ -183,61 +183,63 @@ function ChatDashboard({ user, onLogout }) {
   // CREATE KNOWLEDGE COLLECTION
   // --------------------------------
 
-  async function handleCreateCollection() {
+async function handleCreateCollection(name) {
 
-    const name = window.prompt(
-      'Enter the new collection name:'
+  const token = sessionStorage.getItem('access_token')
+
+  if (!token) {
+    alert('Please log in again.')
+    return
+  }
+
+  try {
+
+    setCreatingCollection(true)
+
+    const result = await createCollection(
+      name.trim(),
+      token
     )
 
-    if (!name || !name.trim()) {
-      return
+    // Extract the newly created collection
+    const createdCollection = result.collection
+
+    if (!createdCollection || !createdCollection.collection_id || !createdCollection.name) {
+      console.error('Unexpected collection creation response:', result)
+      throw new Error('Collection was created, but its details were not returned correctly.')
     }
 
-    const token = sessionStorage.getItem('access_token')
+    const refreshed = await getCollections(token)
 
-    if (!token) {
-      alert('Please log in again.')
-      return
-    }
+    const updatedCollections =
+      refreshed.collections || []
 
-    try {
+    setCollections(updatedCollections)
 
-      setCreatingCollection(true)
+    setSelectedCollectionId(createdCollection.collection_id)
 
-      const result = await createCollection(
-        name.trim(),
-        token
-      )
+    setChatResult(null)
+    setChatError('')
+    setUploadMessage('')
 
-      const refreshed = await getCollections(token)
+    alert(
+      `Collection "${createdCollection.name}" created successfully.`
+    )
 
-      const updatedCollections =
-        refreshed.collections || []
+  } catch (error) {
 
-      setCollections(updatedCollections)
+    console.error('Collection creation error:', error)
 
-      setSelectedCollectionId(result.collection_id)
+    alert(
+      `Could not create collection: ${error.message}`
+    )
 
-      setChatResult(null)
-      setChatError('')
-      setUploadMessage('')
+  } finally {
 
-      alert(
-        `Collection "${result.name}" created successfully.`
-      )
+    setCreatingCollection(false)
 
-    } catch (error) {
-
-      alert(
-        `Could not create collection: ${error.message}`
-      )
-
-    } finally {
-
-      setCreatingCollection(false)
-
-    }
   }
+}
 
   // --------------------------------
   // SELECT PDF FILE
@@ -701,15 +703,28 @@ function ChatDashboard({ user, onLogout }) {
 
           </select>
 
-          <button
-            className="new-chat-button"
-            onClick={handleCreateCollection}
-            disabled={creatingCollection}
-          >
-            {creatingCollection
-              ? 'Creating...'
-              : '+ New Collection'}
-          </button>
+<button
+  className="new-chat-button"
+  onClick={() => {
+    const name = window.prompt('Enter a name for your new collection:')
+
+    if (name === null) {
+      return
+    }
+
+    if (!name.trim()) {
+      alert('Collection name cannot be empty.')
+      return
+    }
+
+    handleCreateCollection(name)
+  }}
+  disabled={creatingCollection}
+>
+  {creatingCollection
+    ? 'Creating...'
+    : '+ New Collection'}
+</button>
 
         </div>
 

@@ -1,3 +1,4 @@
+import logging
 from uuid import UUID
 
 from fastapi import (
@@ -9,11 +10,15 @@ from fastapi import (
     Header,
     Form
 )
+
 from database import get_connection
 from pypdf.errors import PdfReadError
 
 from services.document_service import process_document
 from auth import get_current_user
+
+
+logger = logging.getLogger("doc-processor")
 
 
 router = APIRouter(
@@ -22,18 +27,24 @@ router = APIRouter(
 )
 
 
+# --------------------------------------------------
+# DOCUMENT UPLOAD API
+# --------------------------------------------------
+
 @router.post("/upload")
 def upload_document(
     file: UploadFile = File(...),
     collection_id: UUID = Form(...),
     current_user_id: int = Depends(get_current_user),
-    authorization: str = Header(..., alias='Authorization')
+    authorization: str = Header(..., alias="Authorization")
 ):
 
-    print("Uploading document: ", file.filename)
-    print("Authenticated user ID: ", current_user_id)
+    logger.info("Document upload requested: %s", file.filename)
 
     if not file.filename or not file.filename.lower().endswith(".pdf"):
+
+        logger.warning("Document upload rejected: invalid file type")
+
         raise HTTPException(
             status_code=400,
             detail="Only PDF files are allowed."
@@ -44,12 +55,19 @@ def upload_document(
         file_bytes = file.file.read()
 
         if not file_bytes:
+
+            logger.warning("Document upload rejected: empty PDF file")
+
             raise HTTPException(
                 status_code=400,
                 detail="The uploaded file is empty."
             )
 
-        print("Processing document: ", file.filename)
+        logger.info(
+            "PDF received successfully | Filename: %s | Size: %s bytes",
+            file.filename,
+            len(file_bytes)
+        )
 
         result = process_document(
             file_bytes,
@@ -59,12 +77,23 @@ def upload_document(
             collection_id
         )
 
+        logger.info(
+            "Document ingestion queued successfully | Document ID: %s | Job ID: %s",
+            result.get("document_id"),
+            result.get("job_id")
+        )
+
         return {
             "message": "Document uploaded; ingestion queued.",
             **result
         }
 
+    except HTTPException:
+        raise
+
     except ValueError as error:
+
+        logger.warning("Document processing rejected: %s", error)
 
         raise HTTPException(
             status_code=400,
@@ -73,15 +102,22 @@ def upload_document(
 
     except PdfReadError:
 
+        logger.warning("Document upload rejected: invalid or unreadable PDF")
+
         raise HTTPException(
             status_code=400,
             detail="The uploaded PDF is invalid or cannot be read."
         )
 
+    except Exception:
 
-# --------------------------------------------------
-# GET ALL UPLOADED DOCUMENTS FOR THE LOGGED-IN USER
-# --------------------------------------------------
+        logger.exception("Unexpected error during document upload")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to process the uploaded document."
+        )
+
 
 # --------------------------------------------------
 # GET UPLOADED DOCUMENTS FOR THE LOGGED-IN USER
@@ -92,6 +128,8 @@ def upload_document(
 def get_user_documents(
     current_user_id: int = Depends(get_current_user)
 ):
+
+    logger.info("Retrieving uploaded documents for authenticated user")
 
     try:
 
@@ -154,14 +192,19 @@ def get_user_documents(
 
             })
 
+        logger.info(
+            "Document retrieval completed | Total documents: %s",
+            len(documents)
+        )
+
         return {
             "total_documents": len(documents),
             "documents": documents
         }
 
-    except Exception as error:
+    except Exception:
 
-        print("Error retrieving documents:", error)
+        logger.exception("Database error while retrieving user documents")
 
         raise HTTPException(
             status_code=500,

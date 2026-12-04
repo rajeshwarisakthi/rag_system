@@ -1,10 +1,15 @@
+
 import asyncio
+import logging
 import uuid
 from uuid import UUID
 
 from database import get_connection
 from embeddings import generate_embedding
 from pgvector import Vector
+
+
+logger = logging.getLogger("rag-search")
 
 
 CHUNK_SIZE = 2000
@@ -42,6 +47,12 @@ def create_ingestion_job(filename, total_pages, user_id, collection_id):
 
     source = f"{document_id}_{filename}"
 
+    logger.info(
+        "Creating ingestion job | Filename: %s | Pages: %d",
+        filename,
+        total_pages
+    )
+
     with get_connection() as conn:
         collection = conn.execute(
             """
@@ -53,6 +64,7 @@ def create_ingestion_job(filename, total_pages, user_id, collection_id):
         ).fetchone()
 
         if not collection:
+            logger.warning("Ingestion job creation rejected | Collection unavailable")
             raise ValueError("Collection not found or access denied.")
 
         conn.execute(
@@ -80,6 +92,8 @@ def create_ingestion_job(filename, total_pages, user_id, collection_id):
             )
         )
 
+    logger.info("Ingestion job created | Job ID: %s", job_id)
+
     return {
         "job_id": str(job_id),
         "document_id": str(document_id),
@@ -90,6 +104,12 @@ def create_ingestion_job(filename, total_pages, user_id, collection_id):
 
 
 def save_page_batch(job_id, user_id, pages):
+    logger.info(
+        "Saving ingestion page batch | Job ID: %s | Pages: %d",
+        job_id,
+        len(pages)
+    )
+
     with get_connection() as conn:
         job = conn.execute(
             """
@@ -102,15 +122,21 @@ def save_page_batch(job_id, user_id, pages):
         ).fetchone()
 
         if not job:
+            logger.warning("Page batch rejected | Job not found")
             raise ValueError("Ingestion job not found.")
 
         if job[0] != "receiving":
+            logger.warning("Page batch rejected | Job is not accepting pages")
             raise ValueError("This job is no longer accepting pages.")
 
         total_pages = job[1]
 
         for page in pages:
             if page["page_number"] > total_pages:
+                logger.warning(
+                    "Page batch rejected | Job ID: %s | Invalid page number",
+                    job_id
+                )
                 raise ValueError("Page number exceeds total pages.")
 
             conn.execute(
@@ -136,10 +162,18 @@ def save_page_batch(job_id, user_id, pages):
                 )
             )
 
+    logger.info(
+        "Page batch saved | Job ID: %s | Saved pages: %d",
+        job_id,
+        len(pages)
+    )
+
     return {"saved_pages": len(pages)}
 
 
 def complete_page_upload(job_id, user_id):
+    logger.info("Completing page upload | Job ID: %s", job_id)
+
     with get_connection() as conn:
         job = conn.execute(
             """
@@ -169,6 +203,13 @@ def complete_page_upload(job_id, user_id):
         ).fetchone()[0]
 
         if saved_pages != total_pages:
+            logger.warning(
+                "Page upload incomplete | Job ID: %s | Expected: %d | Received: %d",
+                job_id,
+                total_pages,
+                saved_pages
+            )
+
             raise ValueError(
                 f"Expected {total_pages} pages, but received {saved_pages}."
             )
@@ -182,6 +223,8 @@ def complete_page_upload(job_id, user_id):
             """,
             (job_id,)
         )
+
+    logger.info("Ingestion job queued | Job ID: %s", job_id)
 
     return {
         "job_id": str(job_id),
@@ -210,7 +253,10 @@ def get_ingestion_job(job_id, user_id):
         ).fetchone()
 
     if not row:
+        logger.warning("Ingestion job lookup returned no result")
         return None
+
+    logger.info("Ingestion job retrieved | Job ID: %s", job_id)
 
     return {
         "job_id": str(row[0]),
@@ -222,6 +268,7 @@ def get_ingestion_job(job_id, user_id):
         "total_chunks": row[6],
         "error_message": row[7]
     }
+
 
 def get_user_ingestion_jobs(user_id):
     with get_connection() as conn:
@@ -258,6 +305,11 @@ def get_user_ingestion_jobs(user_id):
             "error_message": row[7],
             "collection_id": str(row[8]) if row[8] else None
         })
+
+    logger.info(
+        "User ingestion jobs retrieved | Total jobs: %d",
+        len(jobs)
+    )
 
     return {
         "total_jobs": len(jobs),
@@ -301,6 +353,9 @@ def claim_next_job(worker_id):
             """,
             (worker_id,)
         ).fetchone()
+
+    if row:
+        logger.info("Worker claimed ingestion job | Job ID: %s", row[0])
 
     return row[0] if row else None
 
@@ -420,6 +475,13 @@ def save_processed_page(
             )
         )
 
+    logger.info(
+        "Processed page saved | Job ID: %s | Page: %d | Chunks: %d",
+        job_id,
+        page_number,
+        len(chunks)
+    )
+
 
 def finish_ingestion_job(job_id):
     with get_connection() as conn:
@@ -437,6 +499,8 @@ def finish_ingestion_job(job_id):
             """,
             (job_id,)
         )
+
+    logger.info("Ingestion job completed | Job ID: %s", job_id)
 
 
 def record_job_failure(job_id, error):
@@ -457,72 +521,107 @@ def record_job_failure(job_id, error):
             (str(error)[:2000], job_id)
         )
 
+    logger.error(
+        "Ingestion job failure recorded | Job ID: %s | Exception type: %s",
+        job_id,
+        type(error).__name__
+    )
+
 
 async def process_ingestion_job(job_id):
-    while True:
-        row = await asyncio.to_thread(
-            get_next_page,
-            job_id
-        )
+    logger.info("Ingestion processing started | Job ID: %s", job_id)
 
-        if not row:
-            raise ValueError("Ingestion job not found.")
-
-        (
-            last_completed_page,
-            total_pages,
-            page_number,
-            lesson_title,
-            page_text,
-            source,
-            user_id,
-            next_chunk_index
-        ) = row
-
-        if last_completed_page >= total_pages:
-            await asyncio.to_thread(
-                finish_ingestion_job,
+    try:
+        while True:
+            row = await asyncio.to_thread(
+                get_next_page,
                 job_id
             )
-            return
 
-        if page_number is None:
-            raise ValueError(
-                f"Page {last_completed_page + 1} is missing."
+            if not row:
+                raise ValueError("Ingestion job not found.")
+
+            (
+                last_completed_page,
+                total_pages,
+                page_number,
+                lesson_title,
+                page_text,
+                source,
+                user_id,
+                next_chunk_index
+            ) = row
+
+            if last_completed_page >= total_pages:
+                await asyncio.to_thread(
+                    finish_ingestion_job,
+                    job_id
+                )
+                return
+
+            if page_number is None:
+                raise ValueError(
+                    f"Page {last_completed_page + 1} is missing."
+                )
+
+            chunks = split_into_chunks(page_text)
+
+            logger.info(
+                "Page chunking completed | Job ID: %s | Page: %d | Chunks: %d",
+                job_id,
+                page_number,
+                len(chunks)
             )
 
-        chunks = split_into_chunks(page_text)
+            embeddings = await asyncio.gather(
+                *[
+                    generate_embedding_limited(chunk)
+                    for chunk in chunks
+                ]
+            )
 
-        embeddings = await asyncio.gather(
-            *[
-                generate_embedding_limited(chunk)
-                for chunk in chunks
-            ]
-        )
+            logger.info(
+                "Page embeddings generated | Job ID: %s | Page: %d | Embeddings: %d",
+                job_id,
+                page_number,
+                len(embeddings)
+            )
 
-        await asyncio.to_thread(
-            save_processed_page,
+            await asyncio.to_thread(
+                save_processed_page,
+                job_id,
+                page_number,
+                next_chunk_index,
+                chunks,
+                embeddings
+            )
+
+            logger.info(
+                "Ingestion page processed | Job ID: %s | Page: %d/%d",
+                job_id,
+                page_number,
+                total_pages
+            )
+
+            if page_number == total_pages:
+                await asyncio.to_thread(
+                    finish_ingestion_job,
+                    job_id
+                )
+                return
+
+    except Exception as error:
+        logger.error(
+            "Ingestion processing failed | Job ID: %s | Exception type: %s",
             job_id,
-            page_number,
-            next_chunk_index,
-            chunks,
-            embeddings
+            type(error).__name__
         )
-
-        print(
-            f"Job {job_id}: completed page "
-            f"{page_number}/{total_pages}"
-        )
-
-        if page_number == total_pages:
-            await asyncio.to_thread(
-                finish_ingestion_job,
-                job_id
-            )
-            return
+        raise
 
 
 def retry_ingestion_job(job_id, user_id):
+    logger.info("Ingestion retry requested | Job ID: %s", job_id)
+
     with get_connection() as conn:
         job = conn.execute(
             """
@@ -535,9 +634,11 @@ def retry_ingestion_job(job_id, user_id):
         ).fetchone()
 
         if not job:
+            logger.warning("Ingestion retry rejected | Job not found")
             return None
 
         if job[0] != "failed":
+            logger.warning("Ingestion retry rejected | Job is not failed")
             raise ValueError("Only failed ingestion jobs can be retried.")
 
         conn.execute(
@@ -553,6 +654,8 @@ def retry_ingestion_job(job_id, user_id):
             """,
             (job_id, user_id)
         )
+
+    logger.info("Ingestion job queued for retry | Job ID: %s", job_id)
 
     return {
         "job_id": str(job_id),

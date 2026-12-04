@@ -28,3 +28,6 @@ backups/
 *.dump
 *.sql
 package-lock.json
+
+# Application log directories
+**/logs/

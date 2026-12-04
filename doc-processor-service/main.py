@@ -1,13 +1,17 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-
-from routes.document_routes import router as document_router
+from contextlib import asynccontextmanager
 import os
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+from logging_config import setup_logging
+from routes.document_routes import router as document_router
+
+
+logger = setup_logging("doc-processor")
 
 
 # --------------------------------------------------
@@ -36,26 +40,108 @@ FRONTEND_ORIGIN = os.getenv(
     "FRONTEND_ORIGIN",
     "http://localhost:5173"
 )
+origins= [FRONTEND_ORIGIN, "http://localhost:5173"]
+
+# --------------------------------------------------
+# APPLICATION LIFECYCLE
+# --------------------------------------------------
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    logger.info("Document processor service started successfully")
+
+    yield
+
+    logger.info("Document processor service stopped")
+
+
+# --------------------------------------------------
+# FASTAPI APPLICATION
+# --------------------------------------------------
 
 app = FastAPI(
     title="Document Processor Service",
     description="API for uploading and processing documents for RAG.",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan
 )
 
 
-# Allow requests from the React frontend
+# --------------------------------------------------
+# REQUEST LOGGING MIDDLEWARE
+# --------------------------------------------------
+
+@app.middleware("http")
+async def request_logging_middleware(request, call_next):
+
+    start_time = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+
+        duration = time.perf_counter() - start_time
+
+        log_message = (
+            "Request completed | Method: %s | Path: %s | "
+            "Status: %s | Duration: %.3fs"
+        )
+
+        log_arguments = (
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration
+        )
+
+        if response.status_code >= 500:
+            logger.error(log_message, *log_arguments)
+
+        elif response.status_code >= 400:
+            logger.warning(log_message, *log_arguments)
+
+        else:
+            logger.info(log_message, *log_arguments)
+
+        return response
+
+    except Exception:
+
+        duration = time.perf_counter() - start_time
+
+        logger.exception(
+            "Unhandled request exception | Method: %s | Path: %s | Duration: %.3fs",
+            request.method,
+            request.url.path,
+            duration
+        )
+
+        raise
+
+
+# --------------------------------------------------
+# CORS CONFIGURATION
+# --------------------------------------------------
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[FRONTEND_ORIGIN],
+    allow_origins=origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
+# --------------------------------------------------
+# ROUTES
+# --------------------------------------------------
+
 app.include_router(document_router)
 
+
+# --------------------------------------------------
+# HEALTH CHECK
+# --------------------------------------------------
 
 @app.get("/health")
 def health_check():

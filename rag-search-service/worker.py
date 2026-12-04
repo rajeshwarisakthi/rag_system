@@ -1,5 +1,9 @@
+
 import asyncio
 import uuid
+import logging
+
+from logging_config import setup_logging
 
 from services.ingestion_service import (
     claim_next_job,
@@ -10,12 +14,13 @@ from services.ingestion_service import (
 
 POLL_INTERVAL_SECONDS = 3
 
+logger = setup_logging("rag-search")
+
 
 async def worker_loop():
     worker_id = str(uuid.uuid4())
 
-    print("RAG ingestion worker started.")
-    print("Worker ID:", worker_id)
+    logger.info("RAG ingestion worker started | Worker ID: %s", worker_id)
 
     while True:
         job_id = None
@@ -30,14 +35,24 @@ async def worker_loop():
                 await asyncio.sleep(POLL_INTERVAL_SECONDS)
                 continue
 
-            print("Processing ingestion job:", job_id)
+            logger.info(
+                "Processing ingestion job | Job ID: %s",
+                job_id
+            )
 
             await process_ingestion_job(job_id)
 
-            print("Completed ingestion job:", job_id)
+            logger.info(
+                "Ingestion job completed | Job ID: %s",
+                job_id
+            )
 
         except Exception as error:
-            print("Worker error:", error)
+            logger.error(
+                "Worker failed | Job ID: %s | Exception type: %s",
+                job_id,
+                type(error).__name__
+            )
 
             if job_id is not None:
                 try:
@@ -46,8 +61,13 @@ async def worker_loop():
                         job_id,
                         error
                     )
+
                 except Exception as db_error:
-                    print("Unable to record job failure:", db_error)
+                    logger.error(
+                        "Unable to record job failure | Job ID: %s | Exception type: %s",
+                        job_id,
+                        type(db_error).__name__
+                    )
 
             await asyncio.sleep(5)
 

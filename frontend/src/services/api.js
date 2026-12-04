@@ -2,9 +2,10 @@
 // API CONFIGURATION
 // --------------------------------------------------
 
-// Automatically detect the hostname used to access the frontend.
-const API_PROTOCOL = window.location.protocol;
-const API_HOST = window.location.hostname;
+// Use local backend services during development.
+// Use the VPS backend when running the production build.
+const API_PROTOCOL = "http:";
+const API_HOST = import.meta.env.VITE_API_HOST || "127.0.0.1";
 
 // Read service ports from frontend environment variables.
 const AUTH_PORT = import.meta.env.VITE_AUTH_SERVICE_PORT || 8004;

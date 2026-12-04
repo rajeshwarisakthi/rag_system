@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -7,6 +9,8 @@ from services.collection_service import (
     create_user_collection
 )
 
+
+logger = logging.getLogger("rag-search")
 
 router = APIRouter(
     prefix="/collections",
@@ -22,16 +26,24 @@ class CreateCollectionRequest(BaseModel):
 def list_collections(
     current_user_id: int = Depends(get_current_user)
 ):
+    logger.info("Collection list requested")
+
     try:
+        collections = get_user_collections(current_user_id)
+
+        logger.info(
+            "Collections retrieved | Total collections: %d",
+            len(collections)
+        )
+
         return {
-            "total_collections": len(
-                collections := get_user_collections(current_user_id)
-            ),
+            "total_collections": len(collections),
             "collections": collections
         }
 
-    except Exception as error:
-        print("List collections error:", error)
+    except Exception:
+        logger.exception("Failed to retrieve collections")
+
         raise HTTPException(
             status_code=500,
             detail="Unable to retrieve collections."
@@ -43,11 +55,15 @@ def create_collection(
     request: CreateCollectionRequest,
     current_user_id: int = Depends(get_current_user)
 ):
+    logger.info("Collection creation requested")
+
     try:
         collection = create_user_collection(
             request.name,
             current_user_id
         )
+
+        logger.info("Collection created successfully")
 
         return {
             "message": "Collection created successfully.",
@@ -55,13 +71,16 @@ def create_collection(
         }
 
     except ValueError as error:
+        logger.warning("Collection creation rejected")
+
         raise HTTPException(
             status_code=409,
             detail=str(error)
         )
 
-    except Exception as error:
-        print("Create collection error:", error)
+    except Exception:
+        logger.exception("Failed to create collection")
+
         raise HTTPException(
             status_code=500,
             detail="Unable to create collection."

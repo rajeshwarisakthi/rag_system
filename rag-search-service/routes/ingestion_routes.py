@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from uuid import UUID
 
@@ -14,6 +15,7 @@ from services.ingestion_service import (
     retry_ingestion_job
 )
 
+logger = logging.getLogger("rag-search")
 
 router = APIRouter(
     prefix="/ingestion/jobs",
@@ -42,33 +44,44 @@ def create_job(
     request: CreateJobRequest,
     current_user_id: int = Depends(get_current_user)
 ):
-    try:
-        filename = Path(request.filename).name
+    filename = Path(request.filename).name
 
+    logger.info(
+        "Ingestion job creation requested | Filename: %s | Total pages: %d",
+        filename,
+        request.total_pages
+    )
+
+    try:
         if not filename.lower().endswith(".pdf"):
             raise HTTPException(
                 status_code=400,
                 detail="Only PDF files are allowed."
             )
 
-        return create_ingestion_job(
+        result = create_ingestion_job(
             filename,
             request.total_pages,
             current_user_id,
             request.collection_id
         )
 
+        logger.info(
+            "Ingestion job created | Job ID: %s",
+            result.get("job_id")
+        )
+
+        return result
+
     except HTTPException:
         raise
 
     except ValueError as error:
-        raise HTTPException(
-            status_code=404,
-            detail=str(error)
-        )
+        logger.warning("Ingestion job creation rejected")
+        raise HTTPException(status_code=404, detail=str(error))
 
-    except Exception as error:
-        print("Create ingestion job error:", error)
+    except Exception:
+        logger.exception("Failed to create ingestion job")
         raise HTTPException(
             status_code=500,
             detail="Unable to create ingestion job."
@@ -81,102 +94,168 @@ def upload_page_batch(
     request: PageBatchRequest,
     current_user_id: int = Depends(get_current_user)
 ):
-    try:
-        pages = [
-            page.model_dump()
-            for page in request.pages
-        ]
+    pages = [
+        page.model_dump()
+        for page in request.pages
+    ]
 
-        return save_page_batch(
+    logger.info(
+        "Page batch upload requested | Job ID: %s | Page count: %d",
+        job_id,
+        len(pages)
+    )
+
+    try:
+        result = save_page_batch(
             job_id,
             current_user_id,
             pages
         )
 
-    except ValueError as error:
-        raise HTTPException(
-            status_code=400,
-            detail=str(error)
+        logger.info(
+            "Page batch saved | Job ID: %s | Saved pages: %s",
+            job_id,
+            result.get("saved_pages")
         )
 
-    except Exception as error:
-        print("Save page batch error:", error)
+        return result
+
+    except ValueError as error:
+        logger.warning(
+            "Page batch upload rejected | Job ID: %s",
+            job_id
+        )
+        raise HTTPException(status_code=400, detail=str(error))
+
+    except Exception:
+        logger.exception(
+            "Failed to save page batch | Job ID: %s",
+            job_id
+        )
         raise HTTPException(
             status_code=500,
-            detail="Unable to save PDF pages."
+            detail="Unable to save page batch."
         )
 
 
 @router.post("/{job_id}/complete")
-def complete_upload(
+def complete_job(
     job_id: UUID,
     current_user_id: int = Depends(get_current_user)
 ):
+    logger.info(
+        "Ingestion completion requested | Job ID: %s",
+        job_id
+    )
+
     try:
-        return complete_page_upload(
+        result = complete_page_upload(
             job_id,
             current_user_id
         )
 
-    except ValueError as error:
-        raise HTTPException(
-            status_code=400,
-            detail=str(error)
+        logger.info(
+            "Ingestion job queued | Job ID: %s",
+            job_id
         )
 
-    except Exception as error:
-        print("Complete upload error:", error)
+        return result
+
+    except ValueError as error:
+        logger.warning(
+            "Ingestion completion rejected | Job ID: %s",
+            job_id
+        )
+        raise HTTPException(status_code=400, detail=str(error))
+
+    except Exception:
+        logger.exception(
+            "Failed to complete page upload | Job ID: %s",
+            job_id
+        )
         raise HTTPException(
             status_code=500,
-            detail="Unable to complete PDF upload."
+            detail="Unable to complete page upload."
         )
 
+
 @router.get("")
-def get_all_jobs(
+def list_jobs(
     current_user_id: int = Depends(get_current_user)
 ):
-    try:
-        return get_user_ingestion_jobs(current_user_id)
+    logger.info("Ingestion job list requested")
 
-    except Exception as error:
-        print("Get all ingestion jobs error:", error)
+    try:
+        result = get_user_ingestion_jobs(current_user_id)
+
+        logger.info(
+            "Ingestion job list retrieved | Total jobs: %s",
+            result.get("total_jobs")
+        )
+
+        return result
+
+    except Exception:
+        logger.exception("Failed to retrieve ingestion jobs")
         raise HTTPException(
             status_code=500,
             detail="Unable to retrieve ingestion jobs."
         )
-        
-        
+
+
 @router.post("/{job_id}/retry")
 def retry_job(
     job_id: UUID,
     current_user_id: int = Depends(get_current_user)
 ):
+    logger.info(
+        "Ingestion retry requested | Job ID: %s",
+        job_id
+    )
+
     try:
-        result = retry_ingestion_job(job_id, current_user_id)
+        result = retry_ingestion_job(
+            job_id,
+            current_user_id
+        )
 
         if result is None:
+            logger.warning(
+                "Ingestion retry job not found | Job ID: %s",
+                job_id
+            )
             raise HTTPException(
                 status_code=404,
                 detail="Ingestion job not found."
             )
 
-        return result
-
-    except ValueError as error:
-        raise HTTPException(
-            status_code=400,
-            detail=str(error)
+        logger.info(
+            "Ingestion job retry queued | Job ID: %s",
+            job_id
         )
+
+        return result
 
     except HTTPException:
         raise
 
-    except Exception as error:
-        print("Retry ingestion job error:", error)
+    except ValueError as error:
+        logger.warning(
+            "Ingestion retry rejected | Job ID: %s",
+            job_id
+        )
+        raise HTTPException(status_code=400, detail=str(error))
+
+    except Exception:
+        logger.exception(
+            "Failed to retry ingestion job | Job ID: %s",
+            job_id
+        )
         raise HTTPException(
             status_code=500,
             detail="Unable to retry ingestion job."
         )
+
 
 @router.get("/{job_id}")
 def get_job_status(
@@ -189,20 +268,32 @@ def get_job_status(
             current_user_id
         )
 
-        if not result:
+        if result is None:
+            logger.warning(
+                "Ingestion job not found | Job ID: %s",
+                job_id
+            )
             raise HTTPException(
                 status_code=404,
                 detail="Ingestion job not found."
             )
+
+        logger.info(
+            "Ingestion job status retrieved | Job ID: %s",
+            job_id
+        )
 
         return result
 
     except HTTPException:
         raise
 
-    except Exception as error:
-        print("Get ingestion status error:", error)
+    except Exception:
+        logger.exception(
+            "Failed to retrieve ingestion job | Job ID: %s",
+            job_id
+        )
         raise HTTPException(
             status_code=500,
-            detail="Unable to retrieve ingestion status."
+            detail="Unable to retrieve ingestion job."
         )

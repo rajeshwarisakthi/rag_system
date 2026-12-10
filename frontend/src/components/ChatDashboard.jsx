@@ -20,6 +20,7 @@ function ChatDashboard({ user, onLogout }) {
 
   const [selectedFile, setSelectedFile] = useState(null)
   const [question, setQuestion] = useState('')
+  const [selectedProvider, setSelectedProvider] = useState('ollama')
 
   const [collections, setCollections] = useState([])
   const [selectedCollectionId, setSelectedCollectionId] = useState('')
@@ -550,7 +551,8 @@ async function handleCreateCollection(name) {
       const result = await sendChatMessage(
         question.trim(),
         token,
-        selectedCollectionId
+        selectedCollectionId,
+        selectedProvider
       )
 
       setChatResult(result)
@@ -1113,12 +1115,29 @@ async function handleCreateCollection(name) {
               rows={2}
             />
 
-            <button
-              type="submit"
-              disabled={!question.trim() || sending}
-            >
-              {sending ? '...' : '↑'}
-            </button>
+            <div className="chat-input-controls">
+
+              <select
+                className="model-selector"
+                value={selectedProvider}
+                onChange={event => setSelectedProvider(event.target.value)}
+                disabled={sending}
+                aria-label="Select AI model"
+              >
+                <option value="ollama">Ollama</option>
+                <option value="openai">OpenAI (GPT)</option>
+                <option value="gemini">Google Gemini</option>
+              </select>
+
+              <button
+                type="submit"
+                disabled={!question.trim() || sending}
+                aria-label="Send message"
+              >
+                {sending ? '...' : '↑'}
+              </button>
+
+            </div>
 
           </form>
 

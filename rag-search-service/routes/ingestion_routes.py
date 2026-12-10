@@ -31,6 +31,7 @@ class CreateJobRequest(BaseModel):
 
 class PageInput(BaseModel):
     page_number: int = Field(ge=1)
+    printed_page_number: str | None = None
     lesson_title: str | None = None
     page_text: str
 

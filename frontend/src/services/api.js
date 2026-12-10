@@ -136,7 +136,7 @@ export async function uploadDocument(file, token, collectionId) {
 
 
 // Send a question to the Chat Service
-export async function sendChatMessage(question, token, collectionId, topK = 3) {
+export async function sendChatMessage(question, token, collectionId, provider = 'ollama', topK = 3) {
 
     const response = await fetch(
         `${CHAT_API_URL}/chat`,
@@ -151,7 +151,8 @@ export async function sendChatMessage(question, token, collectionId, topK = 3) {
             body: JSON.stringify({
                 question: question,
                 top_k: topK,
-                collection_id: collectionId
+                collection_id: collectionId,
+                provider: provider
             })
         }
     );

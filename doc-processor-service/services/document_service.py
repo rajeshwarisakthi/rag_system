@@ -252,6 +252,105 @@ def get_lesson_titles_by_page(filename):
 
 
 
+
+def get_printed_page_numbers_by_page(filename):
+    """
+    Detect printed page numbers from the bottom footer area.
+
+    Returns one value per physical PDF page.
+    Uncertain or missing numbers are returned as None.
+    """
+    logger.info("Starting printed-page-number detection")
+
+    printed_numbers = []
+
+    with pymupdf.open(filename) as pdf:
+        for physical_page_number, page in enumerate(pdf, start=1):
+            page_height = page.rect.height
+            data = page.get_text("dict")
+
+            candidates = []
+
+            for block in data.get("blocks", []):
+                if "lines" not in block:
+                    continue
+
+                for line in block["lines"]:
+                    spans = line.get("spans", [])
+                    line_text = "".join(
+                        span.get("text", "")
+                        for span in spans
+                    ).strip()
+
+                    if not line_text:
+                        continue
+
+                    y_top = line["bbox"][1]
+
+                    # Only inspect the bottom 12% of the page.
+                    # This avoids chapter/unit numbers in page headers
+                    # and ordinary numbers in the main page content.
+                    if y_top < page_height * 0.88:
+                        continue
+
+                    normalized = re.sub(r"\s+", " ", line_text).strip()
+
+                    match = re.search(
+                        r"(?<![A-Za-z0-9])"
+                        r"([0-9]{1,4}|[IVXLCDM]{1,12})\s*$",
+                        normalized,
+                        re.IGNORECASE
+                    )
+
+                    if not match:
+                        continue
+
+                    number = match.group(1)
+
+                    # Avoid mistaking chapter/unit/lesson labels
+                    # for printed page numbers.
+                    prefix = normalized[:match.start()].strip()
+                    if re.search(
+                        r"\b(chapter|unit|lesson)\s*$",
+                        prefix,
+                        re.IGNORECASE
+                    ):
+                        continue
+
+                    # A standalone footer number or a number following
+                    # footer text is acceptable.
+                    candidates.append({
+                        "number": number.upper(),
+                        "y": y_top,
+                        "text": normalized
+                    })
+
+            if not candidates:
+                printed_numbers.append(None)
+                continue
+
+            # Prefer the lowest matching footer line.
+            candidates.sort(key=lambda item: item["y"], reverse=True)
+            selected = candidates[0]
+
+            printed_numbers.append(selected["number"])
+
+            logger.debug(
+                "Printed page detected | PDF page: %d | Printed page: %s | Footer: %s",
+                physical_page_number,
+                selected["number"],
+                selected["text"]
+            )
+
+    logger.info(
+        "Printed-page detection completed | PDF pages: %d | Detected: %d",
+        len(printed_numbers),
+        sum(number is not None for number in printed_numbers)
+    )
+
+    return printed_numbers
+
+
 # --------------------------------------------------
 # SEND EXTRACTED PDF PAGES TO RAG SERVICE
 # --------------------------------------------------
@@ -289,6 +388,15 @@ def process_document(file_bytes, filename, user_id, authorization, collection_id
     # Keep the existing lesson-title detection algorithm.
     lesson_titles = get_lesson_titles_by_page(file_path)
     logger.info("Lesson-title detection completed for uploaded PDF")
+
+    # Detect printed textbook page numbers independently of PDF page numbers.
+    printed_page_numbers = get_printed_page_numbers_by_page(file_path)
+
+    if len(printed_page_numbers) != total_pages:
+        raise ValueError(
+            "Printed-page detection returned an unexpected number of pages."
+        )
+
     pages = []
     has_readable_text = False
 
@@ -308,6 +416,7 @@ def process_document(file_bytes, filename, user_id, authorization, collection_id
         # Include blank pages so RAG receives every page number.
         pages.append({
             "page_number": page_number,
+            "printed_page_number": printed_page_numbers[page_number - 1],
             "lesson_title": lesson_title,
             "page_text": page_text
         })

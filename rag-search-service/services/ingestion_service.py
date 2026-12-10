@@ -145,18 +145,21 @@ def save_page_batch(job_id, user_id, pages):
                 (
                     job_id,
                     page_number,
+                    printed_page_number,
                     lesson_title,
                     page_text
                 )
-                VALUES (%s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT (job_id, page_number)
                 DO UPDATE SET
+                    printed_page_number = EXCLUDED.printed_page_number,
                     lesson_title = EXCLUDED.lesson_title,
                     page_text = EXCLUDED.page_text
                 """,
                 (
                     job_id,
                     page["page_number"],
+                    page.get("printed_page_number"),
                     page.get("lesson_title"),
                     page["page_text"]
                 )
@@ -395,7 +398,12 @@ def save_processed_page(
     with get_connection() as conn:
         job = conn.execute(
             """
-            SELECT source, user_id, last_completed_page, collection_id
+            SELECT
+                document_id,
+                source,
+                user_id,
+                last_completed_page,
+                collection_id
             FROM ingestion_jobs
             WHERE job_id = %s
             FOR UPDATE
@@ -406,13 +414,80 @@ def save_processed_page(
         if not job:
             raise ValueError("Ingestion job no longer exists.")
 
-        source, user_id, last_completed_page, collection_id = job
+        (
+            document_id,
+            source,
+            user_id,
+            last_completed_page,
+            collection_id
+        ) = job
 
         if last_completed_page >= page_number:
             return
 
         if last_completed_page != page_number - 1:
             raise ValueError("Invalid ingestion checkpoint sequence.")
+
+        # Retrieve the original complete page text.
+        page = conn.execute(
+            """
+            SELECT printed_page_number, lesson_title, page_text
+            FROM ingestion_job_pages
+            WHERE job_id = %s
+              AND page_number = %s
+            """,
+            (job_id, page_number)
+        ).fetchone()
+
+        if not page:
+            raise ValueError(
+                f"Original text for page {page_number} was not found."
+            )
+
+        printed_page_number, lesson_title, page_text = page
+
+        # Save the complete original page permanently.
+        conn.execute(
+            """
+            INSERT INTO document_pages
+            (
+                document_id,
+                source,
+                user_id,
+                collection_id,
+                page_number,
+                printed_page_number,
+                lesson_title,
+                page_text
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (document_id, page_number)
+            DO UPDATE SET
+                source = EXCLUDED.source,
+                user_id = EXCLUDED.user_id,
+                collection_id = EXCLUDED.collection_id,
+                printed_page_number = EXCLUDED.printed_page_number,
+                lesson_title = EXCLUDED.lesson_title,
+                page_text = EXCLUDED.page_text,
+                updated_at = NOW()
+            """,
+            (
+                document_id,
+                source,
+                user_id,
+                collection_id,
+                page_number,
+                printed_page_number,
+                lesson_title,
+                page_text
+            )
+        )
+
+        # Preserve the existing chunk and embedding storage.
+        if len(chunks) != len(embeddings):
+            raise ValueError(
+                "Chunk count and embedding count do not match."
+            )
 
         for index, (chunk, embedding) in enumerate(
             zip(chunks, embeddings)
@@ -430,18 +505,7 @@ def save_processed_page(
                     user_id,
                     collection_id
                 )
-                SELECT
-                    %s,
-                    %s,
-                    %s,
-                    %s,
-                    %s,
-                    pages.lesson_title,
-                    %s,
-                    %s
-                FROM ingestion_job_pages AS pages
-                WHERE pages.job_id = %s
-                  AND pages.page_number = %s
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (source, chunk_index) DO NOTHING
                 """,
                 (
@@ -450,13 +514,13 @@ def save_processed_page(
                     source,
                     next_chunk_index + index,
                     page_number,
+                    lesson_title,
                     user_id,
-                    collection_id,
-                    job_id,
-                    page_number
+                    collection_id
                 )
             )
 
+        # Update the ingestion checkpoint.
         conn.execute(
             """
             UPDATE ingestion_jobs
@@ -481,7 +545,6 @@ def save_processed_page(
         page_number,
         len(chunks)
     )
-
 
 def finish_ingestion_job(job_id):
     with get_connection() as conn:

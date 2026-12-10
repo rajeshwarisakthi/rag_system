@@ -3,6 +3,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
+from typing import Literal
 from uuid import UUID
 
 from services.chat_service import chat_with_documents
@@ -29,6 +30,7 @@ class ChatRequest(BaseModel):
     )
 
     collection_id: UUID
+    provider: Literal['ollama', 'openai', 'gemini'] = 'ollama'
 
 
 @router.post("")
@@ -52,7 +54,8 @@ def chat(
             top_k=request.top_k,
             user_id=current_user["user_id"],
             token=current_user["token"],
-            collection_id=request.collection_id
+            collection_id=request.collection_id,
+            provider=request.provider
         )
 
         logger.info(

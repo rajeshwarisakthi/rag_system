@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 
-from services.llm_client import LLM_PROVIDER, generate_chat_completion
+from services.llm_client import generate_chat_completion
 
 
 logger = logging.getLogger("chat-service")
@@ -118,11 +118,12 @@ def parse_answer(answer_text):
     }
 
 
-def generate_answer(question, retrieved_chunks):
+
+def generate_answer(question, retrieved_chunks, provider='ollama'):
 
     logger.info(
         "Generating answer using LLM | Provider: %s | Retrieved chunks: %s",
-        LLM_PROVIDER,
+        provider,
         len(retrieved_chunks)
     )
 
@@ -134,9 +135,14 @@ def generate_answer(question, retrieved_chunks):
 
         context_parts.append(
             f"""
-Lesson Title: {chunk.get("lesson_title")}
-Page Number: {chunk.get("page_number")}
 Source: {chunk.get("source")}
+PDF Page Number: {chunk.get("page_number")}
+Printed Page Number: {chunk.get("printed_page_number")}
+Lesson Title: {chunk.get("lesson_title")}
+Chapter Number: {chunk.get("chapter_number")}
+Chapter Title: {chunk.get("chapter_title")}
+Section Title: {chunk.get("section_title")}
+Retrieval Type: {chunk.get("retrieval_type")}
 
 Content:
 {chunk.get("content")}
@@ -146,38 +152,48 @@ Content:
     context = "\n\n".join(context_parts)
 
     instructions = """
-You are a helpful question-answering assistant.
+You are a document-based learning assistant.
 
-Answer the user's question using only the information
-provided in the context.
+Answer the user's question using ONLY the supplied document context.
 
 Return valid JSON with exactly these two fields:
 
 {
-    "short_answer": "A brief answer in 2-3 sentences",
-    "long_answer": "A detailed explanation"
+    "short_answer": "A brief answer with relevant source page citation.",
+    "long_answer": "A detailed explanation with relevant source page citation."
 }
 
 Rules:
 
-1. Use only the information in the provided context.
-2. Do not invent or assume information.
-3. The short answer must contain 2-3 sentences.
-4. The long answer must explain the concept clearly.
-5. Do not include lesson title, page number, or source.
-6. If the answer is unavailable in the context,
-   say that the information is not available
-   in the uploaded documents.
-7. Return valid JSON only.
-8. Do not use Markdown code fences.
+1. Use only information present in the supplied context.
+2. Never invent facts, examples, names, chapter numbers,
+   lesson titles, or page numbers.
+3. Explain concepts clearly using simple English.
+4. Include the PDF page number in the answer whenever
+   the supporting page number is available.
+5. Use this citation format:
+   [Source: filename, PDF page: number]
+6. If a printed page number is available, distinguish it
+   from the PDF page number.
+7. If multiple pages support the answer, cite the relevant
+   pages individually.
+8. For exact page questions, answer only from the supplied
+   page content. Do not introduce information from other pages.
+9. If the requested information is unavailable in the context,
+   clearly say that it was not found in the supplied documents.
+10. Do not guess missing chapter or lesson metadata.
+11. The short answer should contain approximately 2-3 sentences.
+12. The long answer should explain the topic with useful details.
+13. Return valid JSON only.
+14. Do not use Markdown code fences.
 """
 
     user_prompt = f"""
-Context:
+Document Context:
 
 {context}
 
-Question:
+User Question:
 
 {question}
 
@@ -196,7 +212,7 @@ Generate the answer in the required JSON format.
     ]
 
     try:
-        answer_text = generate_chat_completion(messages)
+        answer_text = generate_chat_completion(messages, provider)
 
         duration = time.perf_counter() - start_time
 
@@ -223,6 +239,7 @@ Generate the answer in the required JSON format.
     return answer_data
 
 
+
 def get_display_source(source):
 
     if not source:
@@ -243,7 +260,7 @@ def get_display_source(source):
     return filename
 
 
-def chat_with_documents(question, user_id, token, collection_id, top_k=3):
+def chat_with_documents(question, user_id, token, collection_id, top_k=3, provider='ollama'):
 
     logger.info("Starting document-based chat request")
 
@@ -274,7 +291,8 @@ def chat_with_documents(question, user_id, token, collection_id, top_k=3):
 
     answer_data = generate_answer(
         question,
-        retrieved_chunks
+        retrieved_chunks,
+        provider
     )
 
     lesson_titles = list(dict.fromkeys(

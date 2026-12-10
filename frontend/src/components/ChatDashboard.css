@@ -437,13 +437,42 @@
 
 .chat-input-box {
   display: flex;
-  align-items: flex-end;
-  gap: 12px;
+  flex-direction: column;
+  gap: 10px;
   padding: 13px 15px;
   background: #ffffff;
   border: 1px solid #dbe1ea;
   border-radius: 12px;
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+.chat-input-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.model-selector {
+  min-width: 145px;
+  padding: 9px 12px;
+  border: 1px solid #dbe1ea;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #334155;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  outline: none;
+}
+
+.model-selector:focus {
+  border-color: #2563eb;
+}
+
+.model-selector:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .chat-input-box textarea {

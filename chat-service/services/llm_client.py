@@ -13,7 +13,10 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT_DIR / ".env")
 
 
-# Ollama configuration
+# ==========================================================
+# OLLAMA CONFIGURATION - EXISTING LOCAL MODEL
+# ==========================================================
+
 OLLAMA_BASE_URL = os.getenv(
     "OLLAMA_BASE_URL",
     "http://localhost:11434/v1"
@@ -27,27 +30,26 @@ OLLAMA_CHAT_MODEL = os.getenv(
 )
 
 
-# OpenAI configuration
-OPENAI_BASE_URL = os.getenv(
-    "OPENAI_BASE_URL",
-    "https://api.openai.com/v1"
-)
+# ==========================================================
+# OPENROUTER CONFIGURATION - GPT AND GEMINI
+# ==========================================================
 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-OPENAI_MODEL = os.getenv("OPENAI_MODEL")
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 
-# Gemini configuration
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+OPENROUTER_GPT_MODEL = os.getenv("OPENROUTER_GPT_MODEL")
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-
-GEMINI_MODEL = os.getenv("GEMINI_MODEL")
+OPENROUTER_GEMINI_MODEL = os.getenv("OPENROUTER_GEMINI_MODEL")
 
 
 def generate_chat_completion(messages, provider="ollama"):
 
     provider = provider.lower().strip()
+
+    # ------------------------------------------------------
+    # OLLAMA
+    # ------------------------------------------------------
 
     if provider == "ollama":
 
@@ -55,39 +57,48 @@ def generate_chat_completion(messages, provider="ollama"):
         api_key = OLLAMA_API_KEY
         model = OLLAMA_CHAT_MODEL
 
+    # ------------------------------------------------------
+    # GPT THROUGH OPENROUTER
+    # ------------------------------------------------------
+
     elif provider == "openai":
 
-        if not OPENAI_API_KEY:
+        if not OPENROUTER_API_KEY:
             raise ValueError(
-                "OPENAI_API_KEY is missing from the root .env file."
+                "OPENROUTER_API_KEY is missing from the root .env file."
             )
 
-        if not OPENAI_MODEL:
+        if not OPENROUTER_GPT_MODEL:
             raise ValueError(
-                "OPENAI_MODEL is missing from the root .env file."
+                "OPENROUTER_GPT_MODEL is missing from the root .env file."
             )
 
-        base_url = OPENAI_BASE_URL
-        api_key = OPENAI_API_KEY
-        model = OPENAI_MODEL
+        base_url = OPENROUTER_BASE_URL
+        api_key = OPENROUTER_API_KEY
+        model = OPENROUTER_GPT_MODEL
+
+    # ------------------------------------------------------
+    # GEMINI THROUGH OPENROUTER
+    # ------------------------------------------------------
 
     elif provider == "gemini":
 
-        if not GEMINI_API_KEY:
+        if not OPENROUTER_API_KEY:
             raise ValueError(
-                "GEMINI_API_KEY is missing from the root .env file."
+                "OPENROUTER_API_KEY is missing from the root .env file."
             )
 
-        if not GEMINI_MODEL:
+        if not OPENROUTER_GEMINI_MODEL:
             raise ValueError(
-                "GEMINI_MODEL is missing from the root .env file."
+                "OPENROUTER_GEMINI_MODEL is missing from the root .env file."
             )
 
-        base_url = GEMINI_BASE_URL
-        api_key = GEMINI_API_KEY
-        model = GEMINI_MODEL
+        base_url = OPENROUTER_BASE_URL
+        api_key = OPENROUTER_API_KEY
+        model = OPENROUTER_GEMINI_MODEL
 
     else:
+
         raise ValueError(
             "Invalid provider. Choose ollama, openai, or gemini."
         )
@@ -109,8 +120,9 @@ def generate_chat_completion(messages, provider="ollama"):
 
         request_options = {}
 
-        # Limit generated tokens only for local Ollama inference.
+        # Preserve existing Ollama-specific token configuration.
         if provider == "ollama":
+
             request_options["extra_body"] = {
                 "options": {
                     "num_predict": int(
